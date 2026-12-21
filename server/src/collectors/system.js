@@ -32,6 +32,11 @@ export async function collectSystem() {
   const txRate = interfaces.reduce((sum, item) => sum + Math.max(0, Number(item.tx_sec || 0)), 0);
   const cpuCount = Array.isArray(load.cpus) ? load.cpus.length : Number(os.cpus().length) || 1;
   const memoryTotal = Number(memory.total) || 1;
+  const reportedAvailable = Number(memory.available);
+  const memoryAvailable = Number.isFinite(reportedAvailable)
+    ? Math.min(memoryTotal, Math.max(0, reportedAvailable))
+    : Math.max(0, memoryTotal - (Number(memory.used) || 0));
+  const memoryUsed = Math.max(0, memoryTotal - memoryAvailable);
 
   return {
     available: true,
@@ -49,11 +54,11 @@ export async function collectSystem() {
     },
     memory: {
       total: memoryTotal,
-      used: Number(memory.used) || 0,
-      available: Number(memory.available) || Math.max(0, memoryTotal - Number(memory.used || 0)),
+      used: memoryUsed,
+      available: memoryAvailable,
       free: Number(memory.free) || 0,
       cached: Number(memory.buffcache) || 0,
-      percent: round(((Number(memory.used) || 0) / memoryTotal) * 100),
+      percent: round((memoryUsed / memoryTotal) * 100),
       swapTotal: Number(memory.swtotal) || 0,
       swapUsed: Number(memory.swused) || 0,
     },
