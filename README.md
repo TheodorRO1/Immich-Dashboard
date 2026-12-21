@@ -128,10 +128,10 @@ Tested on a Microsoft Surface Pro 5 LTE, Windows 11, Node.js 26.
 ```powershell
 cd C:\Users\theo_\OneDrive\Desktop\Dashboard
 npm install
-npm run hash-password -- "a-strong-development-password"
+npm run hash-password
 ```
 
-Create `server/.env` (gitignored) from `server/.env.example` and paste the generated hash and secret. For Windows-only development you can use a real local mount such as `IMMICH_MOUNT=C:/`.
+Enter and confirm a password of at least 8 characters when prompted. The input is not echoed and the password is never accepted as a command-line argument. Create `server/.env` (gitignored) from `server/.env.example` and paste the generated hash and secret. For Windows-only development you can use a real local mount such as `IMMICH_MOUNT=C:/`.
 
 Run both processes with one command:
 
@@ -189,10 +189,21 @@ Copy `server/.env.example` to `server/.env` and fill in the values.
 Generate credentials with:
 
 ```bash
-npm run hash-password -- "your-strong-password"
+npm run hash-password
 ```
 
-This prints `DASHBOARD_PASSWORD_HASH` and `DASHBOARD_SESSION_SECRET`. Never commit them.
+The command prompts twice for the same password, requires at least 8 characters, rejects mismatches, and does not echo what you type. It works in Windows PowerShell and Ubuntu terminals. Press Ctrl+C to cancel cleanly.
+
+There is no password argument and no environment-variable fallback, so the plaintext password never enters shell history, process arguments, or application configuration. If stdin is redirected, provide the password on the first line and the confirmation on the second line.
+
+On success, stdout contains only:
+
+```
+DASHBOARD_PASSWORD_HASH=...
+DASHBOARD_SESSION_SECRET=...
+```
+
+Never commit these generated values. Existing hashes remain compatible because the scrypt format is unchanged.
 
 ### 7.1 Proxy trust and forwarded headers
 
@@ -243,8 +254,10 @@ sudo git clone https://github.com/TheodorRO1/Immich-Dashboard.git /opt/immich-da
 cd /opt/immich-dashboard
 sudo npm ci
 sudo npm run build
-sudo npm run hash-password -- "REPLACE_WITH_A_STRONG_PASSWORD"
+sudo npm run hash-password
 ```
+
+Enter and confirm the password interactively when prompted. The plaintext password is not echoed, logged, or passed as an argument.
 
 Copy the printed values into the environment file:
 
@@ -441,8 +454,9 @@ follow-up; it must be tested on Ubuntu before adoption.
 
 | Category | Test | Result |
 |---|---|---|
-| Windows | `npm test` — 18/18 automated tests | PASSED |
+| Windows | `npm test` — 24/24 automated tests | PASSED |
 | Windows | `npm run build` / TypeScript production build | PASSED |
+| Windows | Interactive password generation, confirmation, length, empty input, Ctrl+C and hash compatibility | PASSED |
 | Windows | Restricted proxy trust config, rejected broad trust values | PASSED |
 | Windows | Forwarded IP handling and spoofed-prefix login throttling | PASSED |
 | Windows | Health endpoint, login/session, protected API, logout | PASSED |

@@ -80,7 +80,7 @@ if (!passwordHash || !sessionSecret) {
   if (isProduction) {
     throw new Error(
       'DASHBOARD_PASSWORD_HASH and DASHBOARD_SESSION_SECRET are required in production. ' +
-        'Generate them with: npm run hash-password -- "your-strong-password"',
+        'Generate them with: npm run hash-password (interactive, no-echo prompt)',
     );
   }
   if (!passwordHash) {
