@@ -1,0 +1,32 @@
+[Unit]
+Description=Immich-Dashboard backend
+Documentation=https://github.com/TheodorRO1/Immich-Dashboard
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dashboard
+Group=dashboard
+# Needed only for read-only `docker ps` service status checks.
+SupplementaryGroups=docker
+WorkingDirectory=/opt/immich-dashboard
+Environment=NODE_ENV=production
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/node /opt/immich-dashboard/server/src/index.js
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target
