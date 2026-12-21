@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import express from 'express';
 import helmet from 'helmet';
 import { config } from './config.js';
@@ -41,6 +41,10 @@ app.use(
 
 app.use(express.json({ limit: '8kb' }));
 
+// Minimal liveness probe for process supervisors. Intentionally contains no
+// statistics, environment data, paths, Docker details or authentication state.
+app.get('/dashboard/health', (req, res) => res.status(200).json({ status: 'ok' }));
+
 app.use('/dashboard/api', apiRouter);
 app.use('/dashboard/api', (req, res) => res.status(404).json({ error: 'Endpoint not found' }));
 
@@ -80,15 +84,24 @@ app.use((error, req, res, next) => {
   res.status(500).send('Internal server error');
 });
 
-const server = app.listen(config.port, config.host, () => {
-  logger.info(`Immich-Dashboard backend listening on http://${config.host}:${config.port}/dashboard`);
-});
+export function startServer() {
+  const server = app.listen(config.port, config.host, () => {
+    logger.info(`Immich-Dashboard backend listening on http://${config.host}:${config.port}/dashboard`);
+  });
 
-function shutdown() {
-  logger.info('Shutting down backend');
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 3000).unref();
+  function shutdown() {
+    logger.info('Shutting down backend');
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
+  }
+
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+  return server;
 }
 
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
+export { app };
+
+const invokedDirectly =
+  process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+if (invokedDirectly) startServer();

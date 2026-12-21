@@ -121,8 +121,19 @@ function meta() {
   };
 }
 
+function isLoopbackAddress(value) {
+  const address = String(value).trim().toLowerCase().replace(/^::ffff:/, '');
+  return address === '::1' || /^127\./.test(address);
+}
+
 function clientKey(req) {
-  return req.ip || req.socket?.remoteAddress || 'unknown';
+  // nginx appends its loopback peer to X-Forwarded-For. With TRUST_PROXY=loopback,
+  // req.ips still exposes that suffix, so remove trusted loopback hops first.
+  // The remaining rightmost address is the client nginx observed; a spoofed
+  // left-hand prefix cannot replace the login-throttle identity.
+  const chain = Array.isArray(req.ips) ? [...req.ips] : [];
+  while (chain.length && isLoopbackAddress(chain.at(-1))) chain.pop();
+  return chain.at(-1) || req.ip || req.socket?.remoteAddress || 'unknown';
 }
 
 function requireAuth(req, res, next) {

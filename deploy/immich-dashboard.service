@@ -8,7 +8,9 @@ Wants=network-online.target
 Type=simple
 User=dashboard
 Group=dashboard
-# Needed only for read-only `docker ps` service status checks.
+# Grants access to the Docker socket. This is a broad, effectively privileged
+# permission even though the application only runs `docker ps -a`.
+# See README "Docker access assessment" for the trade-off.
 SupplementaryGroups=docker
 WorkingDirectory=/opt/immich-dashboard
 Environment=NODE_ENV=production

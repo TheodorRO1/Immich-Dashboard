@@ -30,18 +30,28 @@ Screenshots are not yet included in the repository. Visual verification was perf
 ## 3. Architecture
 
 ```
-Browser (public, via ngrok + nginx)
+Browser (public HTTPS)
+        |
+        v
+ngrok (terminates public HTTPS, forwards plain HTTP)
+        |
+        v
+nginx on 127.0.0.1:8080 ONLY
         |
         +-- /             -> existing Immich on 127.0.0.1:2283
         |
-        +-- /dashboard    -> Immich-Dashboard backend on 127.0.0.1:3001
+        +-- /dashboard    -> dashboard backend on 127.0.0.1:3001
                                    |
                                    +-- Express API (auth, snapshot)
+                                   +-- health probe (unauthenticated, minimal)
                                    +-- systeminformation (CPU, RAM, network, disk)
-                                   +-- Docker CLI (read-only `docker ps -a`)
+                                   +-- Docker CLI (fixed `docker ps -a`)
                                    +-- ngrok local API / public URL check
-                                   +-- Immich public health + version endpoints
+                                   +-- Immich local health + version endpoints
 ```
+
+Port 8080 is bound only to the IPv4 loopback address. It is never exposed to
+the LAN or the internet. ngrok is the only public entry point.
 
 Key principles:
 
@@ -106,7 +116,7 @@ Immich-Dashboard/
 └── deploy/
     ├── immich-dashboard.service   # systemd unit (prepared, not installed)
     ├── nginx-dashboard.conf       # Reverse proxy (prepared, not installed)
-    └── nginx-upgrade-map.conf     # WebSocket map for nginx http block
+    └── nginx-upgrade-map.conf     # WebSocket + forwarded-proto nginx maps
 ```
 
 ---
@@ -159,7 +169,7 @@ Copy `server/.env.example` to `server/.env` and fill in the values.
 |---|---|---|
 | `PORT` | Backend port | `3001` |
 | `HOST` | Bind address. Keep `127.0.0.1` in production. | `127.0.0.1` |
-| `TRUST_PROXY` | Trust nginx/ngrok forwarded headers | `1` |
+| `TRUST_PROXY` | Express proxy trust policy: `loopback`, `linklocal`, `uniquelocal`, or `false` | `loopback` |
 | `NODE_ENV` | `production` enables strict settings and CSP | unset in dev |
 | `DASHBOARD_PASSWORD_HASH` | scrypt hash of the dashboard password | required in production |
 | `DASHBOARD_SESSION_SECRET` | HMAC secret for session cookies | required in production |
@@ -183,6 +193,31 @@ npm run hash-password -- "your-strong-password"
 ```
 
 This prints `DASHBOARD_PASSWORD_HASH` and `DASHBOARD_SESSION_SECRET`. Never commit them.
+
+### 7.1 Proxy trust and forwarded headers
+
+Production topology is:
+
+```
+public HTTPS client -> ngrok -> 127.0.0.1:8080 nginx -> 127.0.0.1:3001 Express
+```
+
+ngrok terminates public HTTPS and forwards plain HTTP to the loopback nginx
+listener. nginx uses the maps in `deploy/nginx-upgrade-map.conf` to accept only
+an exact `http` or `https` value from `X-Forwarded-Proto`; anything absent or
+unexpected falls back to `$scheme`. That validated value is sent to both Immich
+and the dashboard, so generated URLs remain correct without trusting arbitrary
+header content.
+
+Express uses `TRUST_PROXY=loopback`. Values such as `true` or a numeric hop
+count are rejected at startup because they can trust more of the forwarded
+chain than intended. nginx appends its loopback peer to `X-Forwarded-For`;
+Express trusts only that hop, and the login throttle uses the rightmost
+non-loopback address. A spoofed left-hand prefix therefore cannot change the
+rate-limit identity. Windows development with no proxy still resolves the
+client to `127.0.0.1` and works unchanged.
+
+Because public HTTPS ends at ngrok, set `COOKIE_SECURE=1` in production.
 
 ---
 
@@ -223,6 +258,7 @@ For this server, confirm at minimum:
 ```ini
 NODE_ENV=production
 HOST=127.0.0.1
+TRUST_PROXY=loopback
 COOKIE_SECURE=1
 IMMICH_MOUNT=/mnt/immich-data
 IMMICH_HOST=127.0.0.1
@@ -239,13 +275,17 @@ Check the actual container names first:
 docker ps --format '{{.Names}}\t{{.Status}}'
 ```
 
-Adjust `DOCKER_SERVICES` if the names differ. Then lock down permissions and install the service:
+Adjust `DOCKER_SERVICES` if the names differ. Build and install dependencies as root first, then make root own the source and give the dashboard group read-only access:
 
 ```bash
-sudo useradd --system --no-create-home --shell /usr/sbin/nologin dashboard 2>/dev/null || true
+sudo groupadd --system dashboard 2>/dev/null || true
+sudo useradd --system --no-create-home --gid dashboard --shell /usr/sbin/nologin dashboard 2>/dev/null || true
 sudo usermod -aG docker dashboard
-sudo chown -R dashboard:dashboard /opt/immich-dashboard
-sudo chmod 600 /opt/immich-dashboard/server/.env
+sudo chown -R root:dashboard /opt/immich-dashboard
+sudo find /opt/immich-dashboard -type d -exec chmod 750 {} \;
+sudo find /opt/immich-dashboard -type f -exec chmod 640 {} \;
+sudo chown root:dashboard /opt/immich-dashboard/server/.env
+sudo chmod 640 /opt/immich-dashboard/server/.env
 sudo cp deploy/immich-dashboard.service /etc/systemd/system/immich-dashboard.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now immich-dashboard
@@ -253,26 +293,44 @@ sudo systemctl status immich-dashboard --no-pager
 sudo journalctl -u immich-dashboard -n 50 --no-pager
 ```
 
-> `SupplementaryGroups=docker` grants read access to the Docker socket, which is required for `docker ps`. Membership in the docker group is powerful; keep the dashboard service account system-only and never expose its API publicly without authentication.
+The service still runs as the unprivileged `dashboard` account. It can read
+application files and `.env`, but cannot modify source, dependencies, or the
+environment file. Run `npm ci` and `npm run build` as root before applying
+these permissions; repeat the ownership/chmod steps after every update.
+
+Optional verification:
+
+```bash
+sudo -u dashboard test -r /opt/immich-dashboard/server/.env && echo "env readable by service"
+sudo -u dashboard test -w /opt/immich-dashboard/server/src && echo "WARNING: source is writable" || echo "source is read-only to service"
+```
+
+> `SupplementaryGroups=docker` is required for `docker ps`, but Docker group membership is **not** a read-only permission. See “Docker access assessment” below.
 
 Verify locally:
 
 ```bash
-curl -I http://127.0.0.1:3001/dashboard
-curl -i http://127.0.0.1:3001/dashboard/api/snapshot   # expect 401
+curl -i http://127.0.0.1:3001/dashboard/health        # expect 200 {"status":"ok"}
+curl -I http://127.0.0.1:3001/dashboard               # expect 200
+curl -i http://127.0.0.1:3001/dashboard/api/snapshot  # expect 401
+curl -i http://127.0.0.1:8080/dashboard/health        # through loopback nginx, expect 200
 ```
 
 ### 8.3 Reverse proxy preparation
 
-This keeps Immich on `/` and puts the dashboard on `/dashboard`. nginx listens on port 8080, so Immich's own port 2283 remains unchanged.
+This keeps Immich on `/` and puts the dashboard on `/dashboard`. nginx listens on `127.0.0.1:8080` only — not `0.0.0.0` or `[::]` — so port 8080 is not reachable from the LAN or the internet. Immich's own port 2283 remains unchanged.
 
 ```bash
-sudo cp deploy/nginx-upgrade-map.conf /etc/nginx/conf.d/websocket-map.conf
+sudo cp deploy/nginx-upgrade-map.conf /etc/nginx/conf.d/immich-dashboard-maps.conf
 sudo cp deploy/nginx-dashboard.conf /etc/nginx/sites-available/dashboard
 sudo ln -sf /etc/nginx/sites-available/dashboard /etc/nginx/sites-enabled/dashboard
 sudo nginx -t
 sudo systemctl reload nginx
 ```
+
+The map file must be loaded in the `http` context before this server block. It
+provides both the WebSocket `connection_upgrade` map and the validated
+`dashboard_forwarded_proto` map used by the Immich and dashboard upstreams.
 
 At the later integration stage, point ngrok at nginx (`http://127.0.0.1:8080`) instead of directly at Immich, keeping the same reserved domain. Then verify Immich authentication, uploads, downloads, video playback, WebSockets and the mobile app before considering the integration complete.
 
@@ -292,6 +350,11 @@ cd /opt/immich-dashboard
 sudo git pull
 sudo npm ci
 sudo npm run build
+sudo chown -R root:dashboard /opt/immich-dashboard
+sudo find /opt/immich-dashboard -type d -exec chmod 750 {} \;
+sudo find /opt/immich-dashboard -type f -exec chmod 640 {} \;
+sudo chown root:dashboard /opt/immich-dashboard/server/.env
+sudo chmod 640 /opt/immich-dashboard/server/.env
 sudo systemctl restart immich-dashboard
 ```
 
@@ -301,15 +364,47 @@ sudo systemctl restart immich-dashboard
 
 - `.env`, `ngrok.yml`, passwords and tokens are gitignored and never served.
 - Explicit 404 for any dotfile path under `/dashboard`.
-- Backend binds to `127.0.0.1`; only nginx is public.
+- Backend binds to `127.0.0.1`; nginx binds to `127.0.0.1:8080`; only ngrok is public.
 - Helmet security headers; production CSP allows only self-hosted assets.
 - Scrypt password hashing with a random salt; constant-time comparison.
 - HMAC-SHA256 signed session token in an `HttpOnly`, `SameSite=Strict` cookie; `Secure` in production HTTPS.
-- Login throttling: 8 failed attempts per 15 minutes per IP.
+- Login throttling: 8 failed attempts per 15 minutes per trusted client identity.
+- Only `loopback`, `linklocal`, `uniquelocal` or `false` are accepted for Express proxy trust; broad `true`/hop-count settings fail startup.
+- Application source is root-owned and read-only to the unprivileged service account; `.env` is root:dashboard `640`.
+- `/dashboard/health` is unauthenticated but returns only `{"status":"ok"}`.
 - No arbitrary commands: Docker uses one fixed `execFile` invocation with validated names from server configuration.
 - No user-controlled filesystem paths or fetch URLs.
 - Database ports, Docker socket and ngrok config are never exposed to the browser.
 - Immich authentication is never modified or bypassed.
+
+### 9.1 Docker access assessment
+
+The dashboard executes one fixed, read-only command:
+
+```
+docker ps -a --format {{json .}}
+```
+
+Container names come only from validated startup configuration, never from an
+HTTP request. However, access to `/var/run/docker.sock` is equivalent to broad
+control of the Docker daemon. Docker group membership is **not** a restricted
+read-only permission; a member can effectively gain root-level control of the
+host through container creation. The systemd unit currently adds the dashboard
+account to the `docker` group because that is the simplest practical way to
+preserve real container status monitoring.
+
+Practical alternatives:
+
+| Option | Trade-off |
+|---|---|
+| Docker group (current) | Simple and lightweight, but broad and effectively privileged. |
+| Narrow sudoers rule for the exact `docker ps -a --format ...` command | Could reduce day-to-day privilege, but requires careful exact-argument rules, testing, and ongoing maintenance. Not introduced here. |
+| Docker socket proxy with an API allowlist | Narrower at the socket level, but adds another service and config surface, conflicting with the lightweight goal. Not introduced here. |
+| Disable Docker monitoring | Removes the privilege entirely, but loses a required dashboard feature. |
+
+No sudoers rule, privileged helper, or socket proxy was silently added. If the
+host security policy requires it, the sudoers option is the least invasive
+follow-up; it must be tested on Ubuntu before adoption.
 
 ---
 
@@ -335,6 +430,10 @@ sudo systemctl restart immich-dashboard
 | ngrok disconnected | Tunnel stopped or public URL changed. Check `curl http://127.0.0.1:4040/api/tunnels`. |
 | Blank page after deploy | `npm run build` not run, or nginx cached old assets. Rebuild and reload nginx. |
 | 401 after nginx | Cookie secure flag mismatch. Set `COOKIE_SECURE=1` for HTTPS. |
+| `unknown "dashboard_forwarded_proto" variable` | The map file was not loaded in the `http` context. Install `immich-dashboard-maps.conf` and reload nginx. |
+| Port 8080 unreachable from another device | Expected. nginx is intentionally bound to `127.0.0.1` only. |
+| Unexpected 429 login blocks | Check `TRUST_PROXY=loopback` and that nginx/ngrok forwarding preserves the client IP chain. |
+| Health returns 200 but page returns 502 | Backend is running but nginx cannot reach `127.0.0.1:3001`; check the systemd service and port. |
 
 ---
 
@@ -342,13 +441,17 @@ sudo systemctl restart immich-dashboard
 
 | Category | Test | Result |
 |---|---|---|
-| Windows | `npm install`, `npm test`, `npm run build` | PASSED |
-| Windows | Backend startup, login, session, auth guard, snapshot API | PASSED |
-| Windows | Dotfile blocking, SPA fallback, static asset serving | PASSED |
+| Windows | `npm test` — 18/18 automated tests | PASSED |
+| Windows | `npm run build` / TypeScript production build | PASSED |
+| Windows | Restricted proxy trust config, rejected broad trust values | PASSED |
+| Windows | Forwarded IP handling and spoofed-prefix login throttling | PASSED |
+| Windows | Health endpoint, login/session, protected API, logout | PASSED |
+| Windows | Dotfile blocking and SPA fallback routing | PASSED |
 | Windows | Browser navigation across all six pages | PASSED |
 | Windows | Filters, expandable rows, preferences persistence, refresh, sign out/in | PASSED |
 | Windows | Responsive breakpoint at 800 px (sidebar hidden, bottom nav shown, no overflow) | PASSED |
-| Linux compatibility | Config parsing with Linux paths and Docker service validation | PASSED (simulated from Windows) |
+| Linux compatibility | Config parsing with Linux paths, Docker service and proxy trust validation | PASSED (simulated from Windows) |
+| Linux compatibility | nginx syntax (`nginx -t`) | NOT TESTED — requires Ubuntu or a suitable Linux environment |
 | Linux compatibility | Real Ubuntu 26.04 runtime, Docker socket, mount stats, ngrok service | NOT TESTED (no Linux environment available) |
 | Production | Accessibility, Immich compatibility, uploads, playback, WebSockets, autostart | NOT TESTED (deployment intentionally not performed) |
 
@@ -359,14 +462,16 @@ sudo systemctl restart immich-dashboard
 - The application source is in Git; the deploy configs are versioned.
 - Back up `server/.env` separately and securely — it contains the session secret.
 - No application database exists. Preferences live in the browser `localStorage`.
-- After recovery: clone, `npm ci`, `npm run build`, restore `.env`, reinstall the systemd unit, then `systemctl enable --now immich-dashboard`.
+- After recovery: clone, `npm ci`, `npm run build`, restore `.env`, reapply the root:dashboard ownership/read-only permissions, reinstall the systemd unit, then `systemctl enable --now immich-dashboard`.
 - Never back up or commit Immich data through this project.
 
 ---
 
 ## 14. API
 
-All endpoints are under `/dashboard/api`. All except login/session require the signed cookie.
+The liveness probe is `GET /dashboard/health` and returns only
+`{"status":"ok"}` with HTTP 200. All other endpoints below are under
+`/dashboard/api`; all except login/session require the signed cookie.
 
 | Method | Endpoint | Description |
 |---|---|---|

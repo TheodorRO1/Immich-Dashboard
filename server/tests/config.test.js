@@ -41,6 +41,22 @@ test('Linux-style production environment parses correctly', () => {
   ]);
   assert.equal(value.cookieSecure, false);
   assert.equal(value.isProduction, true);
+  assert.equal(value.trustProxy, 'loopback');
+});
+
+test('restricted proxy trust values are accepted explicitly', () => {
+  assert.equal(loadConfig({ TRUST_PROXY: 'loopback' }).value.trustProxy, 'loopback');
+  assert.equal(loadConfig({ TRUST_PROXY: 'linklocal' }).value.trustProxy, 'linklocal');
+  assert.equal(loadConfig({ TRUST_PROXY: 'false' }).value.trustProxy, false);
+  assert.equal(loadConfig({ TRUST_PROXY: '' }).value.trustProxy, 'loopback');
+});
+
+test('broad or arbitrary proxy trust values are rejected at startup', () => {
+  for (const value of ['true', '1', 'always', '192.0.2.1/24', 'loopback,127.0.0.1']) {
+    const { result } = loadConfig({ TRUST_PROXY: value });
+    assert.notEqual(result.status, 0, `expected rejection for ${value}`);
+    assert.match(result.stderr, /Invalid TRUST_PROXY/);
+  }
 });
 
 test('invalid container names are rejected at startup', () => {

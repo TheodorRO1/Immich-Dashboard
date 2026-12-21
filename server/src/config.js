@@ -27,6 +27,25 @@ function boolEnv(name, fallback = false) {
   return ['1', 'true', 'yes', 'on'].includes(raw.trim().toLowerCase());
 }
 
+/**
+ * Express `trust proxy` accepts several formats, including a boolean `true`
+ * which trusts the entire forwarded chain. Only explicit, narrow policies are
+ * allowed here so a misconfigured value cannot silently broaden trust.
+ */
+function trustProxyEnv() {
+  const raw = process.env.TRUST_PROXY;
+  if (raw === undefined || raw.trim() === '') return 'loopback';
+  const value = raw.trim().toLowerCase();
+  const allowed = new Set(['false', 'loopback', 'linklocal', 'uniquelocal']);
+  if (!allowed.has(value)) {
+    throw new Error(
+      `Invalid TRUST_PROXY: ${raw}. Use one of: ${[...allowed].join(', ')}. ` +
+        'Do not use "true" or a numeric hop count; they trust more of the forwarded chain.',
+    );
+  }
+  return value === 'false' ? false : value;
+}
+
 function urlEnv(name, fallback) {
   const raw = process.env[name] || fallback;
   if (!raw) return null;
@@ -78,7 +97,9 @@ export const config = Object.freeze({
   isProduction,
   port: intEnv('PORT', 3001, { min: 1, max: 65535 }),
   host: process.env.HOST || '127.0.0.1',
-  trustProxy: boolEnv('TRUST_PROXY', true),
+  // Production topology: ngrok -> loopback nginx -> loopback Express.
+  // Trusting only the loopback hop keeps req.ip tied to nginx-validated hops.
+  trustProxy: trustProxyEnv(),
   passwordHash,
   sessionSecret,
   cookieSecure: boolEnv('COOKIE_SECURE', false),
