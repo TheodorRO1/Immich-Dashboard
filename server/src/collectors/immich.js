@@ -15,14 +15,14 @@ export async function collectImmich() {
   const timestamp = new Date().toISOString();
 
   try {
-    const health = await fetchWithTimeout(`${base}/api/server/health`, {
+    const health = await fetchWithTimeout(`${base}/api/server/ping`, {
       timeout: config.requestTimeoutMs,
     });
     const healthy = health.ok;
 
     let version = null;
     try {
-      const versionResponse = await fetchWithTimeout(`${base}/api/server-info/version`, {
+      const versionResponse = await fetchWithTimeout(`${base}/api/server/version`, {
         timeout: config.requestTimeoutMs,
       });
       if (versionResponse.ok) version = versionString(await versionResponse.json());
