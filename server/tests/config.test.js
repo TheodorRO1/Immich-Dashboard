@@ -7,15 +7,35 @@ import { hashPassword } from '../src/lib/auth.js';
 
 const serverDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
+// dotenv only fills keys that are absent from process.env. Supplying every key
+// the config loader reads keeps local server/.env development values (such as
+// TRUST_PROXY=false) out of these production-configuration tests.
+const productionTestEnv = {
+  NODE_ENV: 'production',
+  PORT: '3001',
+  HOST: '127.0.0.1',
+  TRUST_PROXY: 'loopback',
+  DASHBOARD_PASSWORD_HASH: hashPassword('unit-test-password'),
+  DASHBOARD_SESSION_SECRET: 'unit-test-secret-0123456789abcdef',
+  COOKIE_SECURE: 'false',
+  SESSION_HOURS: '12',
+  IMMICH_MOUNT: '/mnt/immich-data',
+  IMMICH_HOST: '127.0.0.1',
+  IMMICH_PORT: '2283',
+  IMMICH_PUBLIC_URL: 'https://example.invalid/immich',
+  NGROK_METRICS_URL: 'http://127.0.0.1:4040',
+  NGROK_PUBLIC_URL: 'https://example.invalid/dashboard',
+  DOCKER_SERVICES: 'immich-server,immich-database,immich-redis,immich-machine-learning,ngrok',
+  DOCKER_CONTAINER_PREFIX: '',
+  STATS_CACHE_MS: '4000',
+  REQUEST_TIMEOUT_MS: '2500',
+  LOG_LEVEL: 'info',
+};
+
 function loadConfig(overrides = {}) {
   const env = {
     ...process.env,
-    NODE_ENV: 'production',
-    DASHBOARD_PASSWORD_HASH: hashPassword('unit-test-password'),
-    DASHBOARD_SESSION_SECRET: 'unit-test-secret-0123456789abcdef',
-    PORT: '3001',
-    IMMICH_MOUNT: '/mnt/immich-data',
-    DOCKER_SERVICES: 'immich-server,immich-database,immich-redis,immich-machine-learning,ngrok',
+    ...productionTestEnv,
     ...overrides,
   };
   const result = spawnSync(
